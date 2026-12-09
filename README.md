@@ -29,3 +29,54 @@
 2. Файл docker-compose.yml с установкой PostgreSQL и заполненными данными из файлов mock_data(*).csv.
 3. Скрипты DDL (SQL) создания таблиц фактов и измерений в соответствии с моделью снежинка/звезда.
 4. Скрипты DML (SQL) заполнения таблиц фактов и измерений из исходных данных.
+
+## Реализация
+
+Исходные данные лежат в `исходные данные/` (10 файлов `MOCK_DATA(*).csv`, по 1000 строк).
+
+### Структура
+
+- `docker-compose.yml` — поднимает PostgreSQL и при первом старте автоматически выполняет все скрипты из `sql/` (механизм `docker-entrypoint-initdb.d`), включая загрузку CSV в базу.
+- `sql/01_staging.sql` — создание staging-таблицы `mock_data` (как в источнике, 1 строка CSV = 1 строка таблицы).
+- `sql/02_load_data.sql` — `COPY` всех 10 CSV-файлов в `mock_data`.
+- `sql/03_dimensions.sql` — DDL таблиц измерений и фактов модели "снежинка".
+- `sql/05_populate_dimensions.sql` — DML заполнения измерений из `mock_data`.
+- `sql/06_populate_fact.sql` — DML заполнения таблицы фактов `fact_sales`.
+
+### Модель данных (снежинка)
+
+Таблица фактов `fact_sales` (quantity, total_price) ссылается на:
+
+- `dim_customer` → `dim_pet` (питомец покупателя), `dim_country`
+- `dim_seller` → `dim_country`
+- `dim_product` → `dim_category`, `dim_supplier` → `dim_address` → `dim_country`
+- `dim_store` → `dim_address` → `dim_country`
+- `dim_date`
+
+`dim_country` и `dim_address` — общие справочники (переиспользуются магазином и поставщиком), что и делает схему "снежинкой", а не простой "звездой".
+
+### Запуск
+
+```bash
+docker compose up -d
+```
+
+При первом запуске (пустой volume) PostgreSQL автоматически выполнит все `.sql` из `sql/` по порядку: создаст staging-таблицу, загрузит 10 CSV, создаст измерения/факты и заполнит их.
+
+Проверка результата:
+
+```sql
+SELECT count(*) FROM mock_data;      -- 10000
+SELECT count(*) FROM fact_sales;
+SELECT * FROM fact_sales
+JOIN dim_customer USING (customer_id)
+JOIN dim_product USING (product_id)
+LIMIT 10;
+```
+
+Если нужно пересоздать базу с нуля (например, после изменения скриптов):
+
+```bash
+docker compose down -v
+docker compose up -d
+```
